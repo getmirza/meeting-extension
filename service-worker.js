@@ -1,8 +1,8 @@
 import { CONFIG } from './config.js';
-import { startDeviceLogin, finishDeviceLogin } from './auth-flow.js';
+import { startDeviceLogin, finishDeviceLogin, getValidAccessToken } from './auth-flow.js';
 import { appendFinal, recordingBadge } from './recorder-state.js';
 
-const OFFSCREEN_URL = 'offscreen.html';
+const RECORDER_URL = 'recorder.html';
 
 async function getSettings() {
   return chrome.storage.local.get({
@@ -14,9 +14,10 @@ async function getSettings() {
     verificationUri: '',
     verificationUriComplete: '',
     recordingState: 'idle',
+    connectionState: '',
     recordingError: '',
     recordingTabTitle: '',
-    useMic: true,
+    recorderWindowId: 0,
     liveText: '',
     partialText: '',
     taskUid: '',
@@ -27,20 +28,6 @@ async function getSettings() {
 
 async function saveSettings(values) {
   await chrome.storage.local.set(values);
-}
-
-async function ensureOffscreenDocument() {
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)],
-  });
-  if (contexts.length === 0) {
-    await chrome.offscreen.createDocument({
-      url: OFFSCREEN_URL,
-      reasons: ['USER_MEDIA'],
-      justification: 'ترکیب صدای جلسه مرورگر و میکروفن برای رونویسی و دیکتیشن realtime.',
-    });
-  }
 }
 
 // One poller at a time; USSO answers slow_down to parallel polls.
@@ -71,28 +58,47 @@ async function login() {
   return pending;
 }
 
-async function startRecording({ useMic = true } = {}) {
-  const { accessToken } = await getSettings();
-  if (!accessToken) throw new Error('ابتدا با حساب میرزا وارد شوید.');
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab?.id) throw new Error('تب فعلی مرورگر در دسترس نیست.');
+// One refresh at a time: a used refresh token may be rotated by USSO.
+let refreshing = null;
 
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-  await ensureOffscreenDocument();
-  // Reset before starting, so early transcript events are not overwritten.
-  await saveSettings({
-    recordingState: 'recording',
-    recordingError: '',
-    recordingTabTitle: tab.title || tab.url || '',
-    useMic,
-    taskUid: '',
-    liveText: '',
-    partialText: '',
-    processedResult: ''
-  });
-  await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', streamId, accessToken, useMic });
+function validAccessToken() {
+  if (!refreshing) {
+    refreshing = getValidAccessToken(CONFIG, { storage: chrome.storage.local }).finally(() => {
+      refreshing = null;
+    });
+  }
+  return refreshing;
+}
+
+// The recorder is a window, not the popup: Chrome's tab picker and the audio
+// capture need a page that stays open for the whole meeting.
+async function openRecorder() {
+  await validAccessToken();
+  const { recorderWindowId } = await getSettings();
+  if (recorderWindowId) {
+    try {
+      await chrome.windows.update(recorderWindowId, { focused: true });
+      return { ok: true };
+    } catch {
+      // The window was closed; open a new one.
+    }
+  }
+  const created = await chrome.windows.create({ url: RECORDER_URL, type: 'popup', width: 460, height: 760 });
+  await saveSettings({ recorderWindowId: created.id });
   return { ok: true };
 }
+
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  const { recorderWindowId, recordingState } = await getSettings();
+  if (windowId !== recorderWindowId) return;
+  // Closing the recorder ends the capture.
+  await saveSettings({
+    recorderWindowId: 0,
+    connectionState: '',
+    partialText: '',
+    ...(recordingState === 'recording' ? { recordingState: 'done' } : {}),
+  });
+});
 
 async function showRecordingBadge(recordingState) {
   const badge = recordingBadge(recordingState);
@@ -108,19 +114,35 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 // A browser restart ends any capture; clear a stale "recording" badge.
 chrome.runtime.onStartup.addListener(() => {
-  saveSettings({ recordingState: 'idle', partialText: '' }).then(() => showRecordingBadge('idle'));
+  saveSettings({ recordingState: 'idle', connectionState: '', partialText: '', recorderWindowId: 0 })
+    .then(() => showRecordingBadge('idle'));
 });
 
 async function stopRecording() {
-  await ensureOffscreenDocument();
-  await chrome.runtime.sendMessage({ type: 'OFFSCREEN_STOP' });
+  await chrome.runtime.sendMessage({ type: 'RECORDER_STOP' }).catch(() => {});
   return { ok: true };
 }
 
+// Recorder events arrive faster than storage writes; serialize them so an
+// appended final chunk is never lost to a concurrent read-modify-write.
+let recorderWrites = Promise.resolve();
+
+function saveRecorderEvent(state) {
+  recorderWrites = recorderWrites.then(async () => {
+    const patch = { ...state };
+    if (state.liveTextAppend) {
+      const { liveText } = await getSettings();
+      patch.liveText = appendFinal(liveText, state.liveTextAppend);
+      delete patch.liveTextAppend;
+    }
+    await saveSettings(patch);
+  }).catch(() => {});
+  return recorderWrites;
+}
+
 async function processMeeting({ text, template = 'minutes' }) {
-  const { accessToken } = await getSettings();
-  if (!accessToken) throw new Error('ابتدا با حساب میرزا وارد شوید.');
   if (!text || !text.trim()) throw new Error('متن رونویسی خالی است.');
+  const accessToken = await validAccessToken();
 
   const response = await fetch(`${CONFIG.toolkitBaseUrl}/dictation/meeting/process`, {
     method: 'POST',
@@ -148,6 +170,8 @@ async function processMeeting({ text, template = 'minutes' }) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // RECORDER_STOP is for the recorder window; this worker sent it.
+  if (message.type === 'RECORDER_STOP') return false;
   const action = async () => {
     switch (message.type) {
       case 'GET_STATE': {
@@ -168,22 +192,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           userCode: '',
         });
         return { ok: true };
+      case 'GET_TOKEN':
+        try {
+          return { token: await validAccessToken() };
+        } catch (error) {
+          return { error: error.message, fatal: Boolean(error.fatal) };
+        }
       case 'START_RECORDING':
-        return startRecording(message);
+        return openRecorder();
       case 'STOP_RECORDING':
         return stopRecording();
       case 'PROCESS_MEETING':
         return processMeeting(message);
-      case 'OFFSCREEN_EVENT':
-        if (message.state) {
-          const current = await getSettings();
-          const patch = { ...message.state };
-          if (message.state.liveTextAppend) {
-            patch.liveText = appendFinal(current.liveText, message.state.liveTextAppend);
-            delete patch.liveTextAppend;
-          }
-          await saveSettings(patch);
-        }
+      case 'RECORDER_EVENT':
+        if (message.state) await saveRecorderEvent(message.state);
         return { ok: true };
       default:
         throw new Error('درخواست ناشناخته است.');

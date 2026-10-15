@@ -25,17 +25,10 @@ const resultArea = $('#result-text');
 const copyResultBtn = $('#copy-result');
 const dashboardLink = $('#dashboard-link');
 const templateBtns = document.querySelectorAll('.template-pill');
+const sourceCard = $('#source-card');
 const targetTabEl = $('#target-tab');
-const useMicInput = $('#use-mic');
 
 let selectedTemplate = 'minutes';
-let popupTabTitle = '';
-
-// tabCapture records the tab the popup was opened on, so name it.
-chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
-  popupTabTitle = tab?.title || tab?.url || '';
-  if (!targetTabEl.textContent) targetTabEl.textContent = popupTabTitle;
-});
 
 function showError(message) {
   errorEl.textContent = message;
@@ -50,18 +43,19 @@ function applyState(state) {
   renderLoginState(loginEls, state);
   if (!signedIn && state.authState === 'error' && state.authError) showError(state.authError);
   if (signedIn && state.recordingState === 'error' && state.recordingError) showError(state.recordingError);
-  if (!signedIn && state.authState === 'expired') showError('کد ورود منقضی شد. دوباره روی «ورود با میرزا» بزنید.');
+  if (!signedIn && state.authState === 'expired') showError('ورود منقضی شد. دوباره روی «ورود با میرزا» بزنید.');
 
   const recording = state.recordingState === 'recording';
   startButton.classList.toggle('hidden', recording);
   stopButton.classList.toggle('hidden', !recording);
-  // While recording, name the recorded tab, not the one the popup is on now.
-  targetTabEl.textContent = recording ? state.recordingTabTitle || popupTabTitle : popupTabTitle;
-  useMicInput.checked = state.useMic !== false;
-  useMicInput.disabled = recording;
+  sourceCard.classList.toggle('hidden', !recording);
+  targetTabEl.textContent = state.recordingTabTitle || '';
 
   statusDot.className = 'status-dot';
-  if (recording) {
+  if (recording && state.connectionState === 'reconnecting') {
+    statusDot.classList.add('recording');
+    statusText.textContent = 'اتصال قطع شد؛ صدا ذخیره می‌شود و دوباره وصل می‌شویم…';
+  } else if (recording) {
     statusDot.classList.add('recording');
     statusText.textContent = 'در حال رونویسی و دیکتیشن زنده…';
   } else if (state.recordingState === 'done') {
@@ -153,8 +147,9 @@ startButton.addEventListener('click', async () => {
     transcriptArea.value = '';
     resultArea.value = '';
     resultBox.classList.add('hidden');
-    await send({ type: 'START_RECORDING', useMic: useMicInput.checked });
-    await refresh();
+    // The recorder window picks the tab and records; the popup can close.
+    await send({ type: 'START_RECORDING' });
+    window.close();
   } catch (caught) {
     showError(caught.message);
   }
