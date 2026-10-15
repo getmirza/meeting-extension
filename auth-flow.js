@@ -94,3 +94,50 @@ export async function finishDeviceLogin(config, { fetchImpl = fetch, storage, sl
     authError: '',
   });
 }
+
+// Access tokens live 10 minutes; renew a minute early so a reconnect mid-meeting
+// does not fail on an expired token.
+const REFRESH_MARGIN_MS = 60_000;
+
+function fatal(message) {
+  return Object.assign(new Error(message), { fatal: true });
+}
+
+function tokenExpiryMs(token) {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(payload)).exp * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Return a usable access token, renewing it with the refresh token when it is
+ * about to expire. Errors with fatal: true need a new sign-in; others (network,
+ * server) can be retried.
+ */
+export async function getValidAccessToken(config, { storage, fetchImpl = fetch, now = Date.now }) {
+  const { accessToken, refreshToken } = await storage.get({ accessToken: '', refreshToken: '' });
+  if (!accessToken) throw fatal('ابتدا با حساب میرزا وارد شوید.');
+  if (tokenExpiryMs(accessToken) - now() > REFRESH_MARGIN_MS) return accessToken;
+
+  const signedOut = { accessToken: '', refreshToken: '', authState: 'expired' };
+  if (!refreshToken) {
+    await storage.set(signedOut);
+    throw fatal('ورود شما منقضی شد. دوباره وارد شوید.');
+  }
+  const response = await fetchImpl(`${config.ussoBaseUrl}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', client_id: config.clientId, refresh_token: refreshToken }),
+  });
+  if (!response.ok) {
+    if (response.status >= 500) throw new Error('سرور ورود میرزا در دسترس نیست.');
+    await storage.set(signedOut);
+    throw fatal('ورود شما منقضی شد. دوباره وارد شوید.');
+  }
+  const tokens = await response.json();
+  await storage.set({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token || refreshToken });
+  return tokens.access_token;
+}
