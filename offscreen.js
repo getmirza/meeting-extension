@@ -1,9 +1,12 @@
+import { isOffscreenCommand, closedSocketState } from './recorder-state.js';
+
 let audioContext;
 let processor;
 let tabStream;
 let microphoneStream;
 let socket;
 let stopping = false;
+let finished = false;
 
 function sendState(state) {
   return chrome.runtime.sendMessage({ type: 'OFFSCREEN_EVENT', state });
@@ -20,7 +23,14 @@ function floatToPcm16(input) {
 }
 
 async function startRecording({ streamId, accessToken }) {
+  // A second start must not leak the previous capture and socket.
+  if (socket) {
+    socket.onclose = null; // its late close must not end the new recording
+    socket.close();
+  }
+  cleanup();
   stopping = false;
+  finished = false;
   audioContext = new AudioContext();
 
   // Tab Audio
@@ -81,6 +91,7 @@ async function startRecording({ streamId, accessToken }) {
         sendState({ liveTextAppend: message.text });
       }
       if (message.type === 'finished') {
+        finished = true;
         sendState({
           recordingState: 'done',
           taskUid: message.task_uid || '',
@@ -89,15 +100,18 @@ async function startRecording({ streamId, accessToken }) {
         cleanup();
       }
       if (message.type === 'error') {
-        sendState({ recordingState: 'error', error: message.detail || 'خطا در ارتباط صوتی' });
+        sendState({ recordingState: 'error', recordingError: message.detail || 'خطا در ارتباط صوتی' });
       }
     } catch (e) {
       console.error('Failed to parse socket message:', e);
     }
   };
 
-  socket.onerror = () => {
-    sendState({ recordingState: 'error', error: 'ارتباط realtime با میرزا قطع شد.' });
+  // onerror carries no detail and is always followed by onclose.
+  socket.onclose = (event) => {
+    const state = closedSocketState({ finished, stopping, code: event.code, reason: event.reason });
+    if (state) sendState(state);
+    cleanup();
   };
 
   processor.onaudioprocess = (event) => {
@@ -125,15 +139,17 @@ function stopRecording() {
     socket.send(JSON.stringify({ type: 'end' }));
   } else {
     cleanup();
+    sendState({ recordingState: 'idle' });
   }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!isOffscreenCommand(message)) return false;
   const action = message.type === 'OFFSCREEN_START' ? startRecording(message) : stopRecording();
   Promise.resolve(action)
     .then(() => sendResponse({ ok: true }))
     .catch((error) => {
-      sendState({ recordingState: 'error', error: error.message });
+      sendState({ recordingState: 'error', recordingError: error.message });
       sendResponse({ error: error.message });
     });
   return true;

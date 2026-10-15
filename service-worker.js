@@ -13,6 +13,7 @@ async function getSettings() {
     verificationUri: '',
     verificationUriComplete: '',
     recordingState: 'idle',
+    recordingError: '',
     liveText: '',
     taskUid: '',
     processedResult: '',
@@ -77,6 +78,7 @@ async function startRecording() {
   await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', streamId, accessToken });
   await saveSettings({
     recordingState: 'recording',
+    recordingError: '',
     taskUid: '',
     liveText: '',
     processedResult: ''

@@ -39,6 +39,7 @@ function applyState(state) {
   logoutBtn.classList.toggle('hidden', !signedIn);
   renderLoginState(loginEls, state);
   if (!signedIn && state.authState === 'error' && state.authError) showError(state.authError);
+  if (signedIn && state.recordingState === 'error' && state.recordingError) showError(state.recordingError);
   if (!signedIn && state.authState === 'expired') showError('کد ورود منقضی شد. دوباره روی «ورود با میرزا» بزنید.');
 
   const recording = state.recordingState === 'recording';
