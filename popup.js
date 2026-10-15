@@ -1,4 +1,5 @@
 import { renderLoginState } from './login-view.js';
+import { liveTranscript } from './recorder-state.js';
 
 const $ = (selector) => document.querySelector(selector);
 const loginEls = {
@@ -24,8 +25,17 @@ const resultArea = $('#result-text');
 const copyResultBtn = $('#copy-result');
 const dashboardLink = $('#dashboard-link');
 const templateBtns = document.querySelectorAll('.template-pill');
+const targetTabEl = $('#target-tab');
+const useMicInput = $('#use-mic');
 
 let selectedTemplate = 'minutes';
+let popupTabTitle = '';
+
+// tabCapture records the tab the popup was opened on, so name it.
+chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
+  popupTabTitle = tab?.title || tab?.url || '';
+  if (!targetTabEl.textContent) targetTabEl.textContent = popupTabTitle;
+});
 
 function showError(message) {
   errorEl.textContent = message;
@@ -45,6 +55,10 @@ function applyState(state) {
   const recording = state.recordingState === 'recording';
   startButton.classList.toggle('hidden', recording);
   stopButton.classList.toggle('hidden', !recording);
+  // While recording, name the recorded tab, not the one the popup is on now.
+  targetTabEl.textContent = recording ? state.recordingTabTitle || popupTabTitle : popupTabTitle;
+  useMicInput.checked = state.useMic !== false;
+  useMicInput.disabled = recording;
 
   statusDot.className = 'status-dot';
   if (recording) {
@@ -63,8 +77,9 @@ function applyState(state) {
   }
 
   if (state.liveText !== undefined && state.liveText !== null) {
-    if (!transcriptArea.value || state.recordingState === 'recording') {
-      transcriptArea.value = state.liveText;
+    if (!transcriptArea.value || recording) {
+      transcriptArea.value = liveTranscript(state);
+      transcriptArea.scrollTop = transcriptArea.scrollHeight;
     }
   }
 
@@ -138,7 +153,7 @@ startButton.addEventListener('click', async () => {
     transcriptArea.value = '';
     resultArea.value = '';
     resultBox.classList.add('hidden');
-    await send({ type: 'START_RECORDING' });
+    await send({ type: 'START_RECORDING', useMic: useMicInput.checked });
     await refresh();
   } catch (caught) {
     showError(caught.message);

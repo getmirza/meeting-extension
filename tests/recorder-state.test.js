@@ -43,6 +43,11 @@ test('a socket closed after the user stopped ends the recording', () => {
   assert.deepEqual(closedSocketState({ finished: false, stopping: true }), { recordingState: 'done' });
 });
 
+test('a close after a server error keeps the server error', () => {
+  const state = closedSocketState({ finished: false, stopping: false, code: 1000, serverError: 'Realtime session failed' });
+  assert.deepEqual(state, { recordingState: 'error', recordingError: 'Realtime session failed' });
+});
+
 test('an unexpected close is an error the popup can show', () => {
   const state = closedSocketState({ finished: false, stopping: false, code: 1008, reason: 'Unauthorized' });
   assert.equal(state.recordingState, 'error');

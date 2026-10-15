@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "دیکتیشن و صورت‌جلسه میرزا",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "رونویسی و دیکتیشن زنده تب‌های مرورگر (Google Meet، بله و...) به همراه تبدیل به صورت‌جلسه، جزوه یا خلاصه با هوش مصنوعی میرزا.",
   "permissions": ["offscreen", "storage", "tabCapture", "tabs"],
   "host_permissions": ["https://getmirza.ir/*", "https://sso.getmirza.ir/*"],

@@ -51,6 +51,16 @@
 
       <!-- Active Workspace Panel -->
       <section id="record-panel" class="panel hidden">
+        <!-- Only this tab is recorded: Chrome lets tabCapture take the tab the popup was opened on. -->
+        <div class="card source-card">
+          <span class="field-label">تب ضبط:</span>
+          <span id="target-tab" class="target-tab"></span>
+          <label class="mic-toggle">
+            <input type="checkbox" id="use-mic" checked>
+            صدای میکروفن من هم ضبط شود
+          </label>
+        </div>
+
         <div class="actions">
           <button id="start" class="btn btn-primary">
             🎙️ شروع دیکتیشن و رونویسی تب

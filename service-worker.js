@@ -1,5 +1,6 @@
 import { CONFIG } from './config.js';
 import { startDeviceLogin, finishDeviceLogin } from './auth-flow.js';
+import { appendFinal, recordingBadge } from './recorder-state.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
 
@@ -14,7 +15,10 @@ async function getSettings() {
     verificationUriComplete: '',
     recordingState: 'idle',
     recordingError: '',
+    recordingTabTitle: '',
+    useMic: true,
     liveText: '',
+    partialText: '',
     taskUid: '',
     processedResult: '',
     lastTemplate: 'minutes'
@@ -67,7 +71,7 @@ async function login() {
   return pending;
 }
 
-async function startRecording() {
+async function startRecording({ useMic = true } = {}) {
   const { accessToken } = await getSettings();
   if (!accessToken) throw new Error('ابتدا با حساب میرزا وارد شوید.');
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -75,16 +79,37 @@ async function startRecording() {
 
   const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
   await ensureOffscreenDocument();
-  await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', streamId, accessToken });
+  // Reset before starting, so early transcript events are not overwritten.
   await saveSettings({
     recordingState: 'recording',
     recordingError: '',
+    recordingTabTitle: tab.title || tab.url || '',
+    useMic,
     taskUid: '',
     liveText: '',
+    partialText: '',
     processedResult: ''
   });
+  await chrome.runtime.sendMessage({ type: 'OFFSCREEN_START', streamId, accessToken, useMic });
   return { ok: true };
 }
+
+async function showRecordingBadge(recordingState) {
+  const badge = recordingBadge(recordingState);
+  await chrome.action.setBadgeBackgroundColor({ color: badge.color });
+  await chrome.action.setBadgeText({ text: badge.text });
+  await chrome.action.setTitle({ title: badge.title });
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.recordingState) {
+    showRecordingBadge(changes.recordingState.newValue).catch(() => {});
+  }
+});
+// A browser restart ends any capture; clear a stale "recording" badge.
+chrome.runtime.onStartup.addListener(() => {
+  saveSettings({ recordingState: 'idle', partialText: '' }).then(() => showRecordingBadge('idle'));
+});
 
 async function stopRecording() {
   await ensureOffscreenDocument();
@@ -144,7 +169,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         });
         return { ok: true };
       case 'START_RECORDING':
-        return startRecording();
+        return startRecording(message);
       case 'STOP_RECORDING':
         return stopRecording();
       case 'PROCESS_MEETING':
@@ -154,8 +179,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const current = await getSettings();
           const patch = { ...message.state };
           if (message.state.liveTextAppend) {
-            const separator = current.liveText ? ' ' : '';
-            patch.liveText = current.liveText + separator + message.state.liveTextAppend;
+            patch.liveText = appendFinal(current.liveText, message.state.liveTextAppend);
             delete patch.liveTextAppend;
           }
           await saveSettings(patch);

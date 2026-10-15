@@ -7,6 +7,7 @@ let microphoneStream;
 let socket;
 let stopping = false;
 let finished = false;
+let serverError = '';
 
 function sendState(state) {
   return chrome.runtime.sendMessage({ type: 'OFFSCREEN_EVENT', state });
@@ -22,7 +23,7 @@ function floatToPcm16(input) {
   return output;
 }
 
-async function startRecording({ streamId, accessToken }) {
+async function startRecording({ streamId, accessToken, useMic = true }) {
   // A second start must not leak the previous capture and socket.
   if (socket) {
     socket.onclose = null; // its late close must not end the new recording
@@ -31,6 +32,7 @@ async function startRecording({ streamId, accessToken }) {
   cleanup();
   stopping = false;
   finished = false;
+  serverError = '';
   audioContext = new AudioContext();
 
   // Tab Audio
@@ -39,12 +41,14 @@ async function startRecording({ streamId, accessToken }) {
     video: false,
   });
 
-  // Microphone Audio (gracefully optional if mic permission not granted)
-  try {
-    microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-  } catch (err) {
-    console.warn('Microphone access denied or unavailable, continuing with tab audio only:', err);
-    microphoneStream = null;
+  // Microphone Audio: only when the user asked for it; optional if permission is missing
+  microphoneStream = null;
+  if (useMic) {
+    try {
+      microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch (err) {
+      console.warn('Microphone access denied or unavailable, continuing with tab audio only:', err);
+    }
   }
 
   const tabSource = audioContext.createMediaStreamSource(tabStream);
@@ -88,7 +92,10 @@ async function startRecording({ streamId, accessToken }) {
     try {
       const message = JSON.parse(event.data);
       if (message.type === 'final' && message.text) {
-        sendState({ liveTextAppend: message.text });
+        sendState({ liveTextAppend: message.text, partialText: '' });
+      }
+      if (message.type === 'partial') {
+        sendState({ partialText: message.text || '' });
       }
       if (message.type === 'finished') {
         finished = true;
@@ -100,7 +107,8 @@ async function startRecording({ streamId, accessToken }) {
         cleanup();
       }
       if (message.type === 'error') {
-        sendState({ recordingState: 'error', recordingError: message.detail || 'خطا در ارتباط صوتی' });
+        serverError = message.detail || 'خطا در ارتباط صوتی';
+        sendState({ recordingState: 'error', recordingError: serverError });
       }
     } catch (e) {
       console.error('Failed to parse socket message:', e);
@@ -109,7 +117,7 @@ async function startRecording({ streamId, accessToken }) {
 
   // onerror carries no detail and is always followed by onclose.
   socket.onclose = (event) => {
-    const state = closedSocketState({ finished, stopping, code: event.code, reason: event.reason });
+    const state = closedSocketState({ finished, stopping, code: event.code, reason: event.reason, serverError });
     if (state) sendState(state);
     cleanup();
   };
