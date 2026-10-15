@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>میرزا · رونویسی و صورت‌جلسه</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main>
+      <!-- Minimal Header -->
+      <header class="header">
+        <div class="brand">
+          <div class="logo-container">
+            <img src="icons/mirza-mark.svg" alt="میرزا" class="logo-img">
+          </div>
+          <div class="title-wrap">
+            <span class="app-name">میرزا</span>
+            <span class="eyebrow">دیکتیشن و صورت‌جلسه</span>
+          </div>
+        </div>
+        <button id="logout-btn" class="icon-btn hidden" title="خروج از حساب">
+          ✕
+        </button>
+      </header>
+
+      <!-- Status Indicator -->
+      <div class="status-card">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status" class="status-text">در حال بررسی وضعیت…</span>
+      </div>
+
+      <!-- Auth Panel -->
+      <section id="login-panel" class="panel">
+        <div class="card">
+          <p class="login-desc">برای رونویسی و پردازش هوشمند جلسات، با حساب کاربری میرزا وارد شوید.</p>
+          <button id="login" class="btn btn-primary">ورود با میرزا</button>
+
+          <!-- Device code: shown while sign-in waits for approval -->
+          <div id="device-pending" class="device-pending hidden">
+            <p class="login-desc">صفحهٔ تأیید میرزا را باز کنید و ورود با این کد را تأیید کنید:</p>
+            <div class="device-code-box">
+              <span id="device-code" class="device-code" dir="ltr"></span>
+              <button id="copy-code" class="text-action-btn">📋 کپی کد</button>
+            </div>
+            <a id="approve-link" class="btn btn-primary" target="_blank">باز کردن صفحهٔ تأیید ↗</a>
+            <p class="device-hint">پس از تأیید، ورود اکستنشن خودکار انجام می‌شود.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Workspace Panel -->
+      <section id="record-panel" class="panel hidden">
+        <div class="actions">
+          <button id="start" class="btn btn-primary">
+            🎙️ شروع دیکتیشن و رونویسی تب
+          </button>
+          <button id="stop" class="btn btn-danger hidden">
+            ■ پایان ضبط و نهایی‌سازی
+          </button>
+        </div>
+
+        <!-- Transcript Card -->
+        <div class="card field-group">
+          <div class="field-header">
+            <span class="field-label">متن رونویسی‌شده (دیکتیشن):</span>
+            <button id="copy-transcript" class="text-action-btn">📋 کپی متن</button>
+          </div>
+          <textarea id="transcript-text" rows="5" placeholder="متن مکالمات تب یا صدای شما بلادرنگ اینجا تایپ می‌شود…"></textarea>
+        </div>
+
+        <!-- AI Assistant Card -->
+        <div class="ai-box">
+          <span class="template-header">پردازش ثانویه هوشمند:</span>
+          <div class="template-grid">
+            <button class="template-pill active" data-template="minutes">صورت‌جلسه رسمی</button>
+            <button class="template-pill" data-template="pamphlet">جزوه و نکات</button>
+            <button class="template-pill" data-template="summary">خلاصه مدیریتی</button>
+          </div>
+          <button id="process-btn" class="btn btn-soft">✨ استخراج صورت‌جلسه با هوش مصنوعی</button>
+        </div>
+
+        <!-- AI Output Box -->
+        <div id="result-box" class="card field-group hidden">
+          <div class="field-header">
+            <span class="field-label">خروجی هوشمند:</span>
+            <button id="copy-result" class="text-action-btn">📋 کپی خروجی</button>
+          </div>
+          <textarea id="result-text" rows="6" readonly></textarea>
+        </div>
+
+        <a id="dashboard-link" class="dashboard-link hidden" target="_blank">مشاهده جزئیات در داشبورد وب ↗</a>
+      </section>
+
+      <!-- Error Toast -->
+      <div id="error" class="error-banner hidden"></div>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
