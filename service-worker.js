@@ -1,8 +1,9 @@
 import { CONFIG } from './config.js';
 import { startDeviceLogin, finishDeviceLogin, getValidAccessToken } from './auth-flow.js';
-import { appendFinal, recordingBadge } from './recorder-state.js';
+import { addTaskUid, appendFinal, recordingBadge } from './recorder-state.js';
+import { startBlockReason } from './capture.js';
 
-const RECORDER_URL = 'recorder.html';
+const OFFSCREEN_URL = 'offscreen.html';
 
 async function getSettings() {
   return chrome.storage.local.get({
@@ -17,10 +18,10 @@ async function getSettings() {
     connectionState: '',
     recordingError: '',
     recordingTabTitle: '',
-    recorderWindowId: 0,
     liveText: '',
     partialText: '',
     taskUid: '',
+    taskUids: [],
     processedResult: '',
     lastTemplate: 'minutes'
   });
@@ -70,35 +71,57 @@ function validAccessToken() {
   return refreshing;
 }
 
-// The recorder is a window, not the popup: Chrome's tab picker and the audio
-// capture need a page that stays open for the whole meeting.
-async function openRecorder() {
-  await validAccessToken();
-  const { recorderWindowId } = await getSettings();
-  if (recorderWindowId) {
-    try {
-      await chrome.windows.update(recorderWindowId, { focused: true });
-      return { ok: true };
-    } catch {
-      // The window was closed; open a new one.
-    }
-  }
-  const created = await chrome.windows.create({ url: RECORDER_URL, type: 'popup', width: 460, height: 760 });
-  await saveSettings({ recorderWindowId: created.id });
-  return { ok: true };
+// The capture lives in an offscreen document: it has no window to close and
+// keeps the tab audio flowing for the whole meeting. The popup passes the
+// stream id because only it holds the user gesture tabCapture requires.
+async function hasOffscreen() {
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  return contexts.length > 0;
 }
 
-chrome.windows.onRemoved.addListener(async (windowId) => {
-  const { recorderWindowId, recordingState } = await getSettings();
-  if (windowId !== recorderWindowId) return;
-  // Closing the recorder ends the capture.
-  await saveSettings({
-    recorderWindowId: 0,
-    connectionState: '',
-    partialText: '',
-    ...(recordingState === 'recording' ? { recordingState: 'done' } : {}),
+async function ensureOffscreen() {
+  if (await hasOffscreen()) return;
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: ['USER_MEDIA'],
+    justification: 'Transcribe the audio of the meeting tab the user chose.',
   });
-});
+}
+
+async function closeOffscreen() {
+  if (await hasOffscreen()) await chrome.offscreen.closeDocument().catch(() => {});
+}
+
+async function startRecording({ streamId, title, useMic }) {
+  const { recordingState } = await getSettings();
+  // A "recording" state without a live offscreen document is left over from a crash.
+  const running = recordingState === 'recording' && (await hasOffscreen());
+  const blocked = startBlockReason(running ? 'recording' : 'idle');
+  if (blocked) throw new Error(blocked);
+  if (!streamId) throw new Error('شناسه‌ی صدای تب دریافت نشد.');
+
+  await validAccessToken();
+  await closeOffscreen();
+  await ensureOffscreen();
+  await saveSettings({
+    recordingState: 'recording',
+    connectionState: 'connecting',
+    recordingError: '',
+    recordingTabTitle: title || '',
+    liveText: '',
+    partialText: '',
+    taskUid: '',
+    taskUids: [],
+    processedResult: '',
+  });
+  const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_START', streamId, useMic: Boolean(useMic) });
+  if (response?.error) {
+    await saveSettings({ recordingState: 'error', connectionState: '', recordingError: response.error });
+    await closeOffscreen();
+    throw new Error(response.error);
+  }
+  return { ok: true };
+}
 
 async function showRecordingBadge(recordingState) {
   const badge = recordingBadge(recordingState);
@@ -114,7 +137,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 // A browser restart ends any capture; clear a stale "recording" badge.
 chrome.runtime.onStartup.addListener(() => {
-  saveSettings({ recordingState: 'idle', connectionState: '', partialText: '', recorderWindowId: 0 })
+  saveSettings({ recordingState: 'idle', connectionState: '', partialText: '' })
     .then(() => showRecordingBadge('idle'));
 });
 
@@ -135,7 +158,13 @@ function saveRecorderEvent(state) {
       patch.liveText = appendFinal(liveText, state.liveTextAppend);
       delete patch.liveTextAppend;
     }
+    if (state.taskUid) {
+      const { taskUids } = await getSettings();
+      patch.taskUids = addTaskUid(taskUids, state.taskUid);
+    }
     await saveSettings(patch);
+    // The audio is released by now; the hidden document is no longer needed.
+    if (state.recordingState === 'done' || state.recordingState === 'error') await closeOffscreen();
   }).catch(() => {});
   return recorderWrites;
 }
@@ -170,8 +199,8 @@ async function processMeeting({ text, template = 'minutes' }) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  // RECORDER_STOP is for the recorder window; this worker sent it.
-  if (message.type === 'RECORDER_STOP') return false;
+  // RECORDER_STOP and OFFSCREEN_START are for the offscreen document.
+  if (message.type === 'RECORDER_STOP' || message.target === 'offscreen') return false;
   const action = async () => {
     switch (message.type) {
       case 'GET_STATE': {
@@ -199,7 +228,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           return { error: error.message, fatal: Boolean(error.fatal) };
         }
       case 'START_RECORDING':
-        return openRecorder();
+        return startRecording(message);
       case 'STOP_RECORDING':
         return stopRecording();
       case 'PROCESS_MEETING':

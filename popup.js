@@ -1,5 +1,6 @@
 import { renderLoginState } from './login-view.js';
 import { liveTranscript } from './recorder-state.js';
+import { targetTabInfo } from './capture.js';
 
 const $ = (selector) => document.querySelector(selector);
 const loginEls = {
@@ -23,10 +24,13 @@ const processBtn = $('#process-btn');
 const resultBox = $('#result-box');
 const resultArea = $('#result-text');
 const copyResultBtn = $('#copy-result');
-const dashboardLink = $('#dashboard-link');
+const taskLinks = $('#task-links');
 const templateBtns = document.querySelectorAll('.template-pill');
 const sourceCard = $('#source-card');
 const targetTabEl = $('#target-tab');
+const micToggle = $('#mic-toggle');
+const micHint = $('#mic-hint');
+const useMicInput = $('#use-mic');
 
 let selectedTemplate = 'minutes';
 
@@ -42,13 +46,15 @@ function applyState(state) {
   logoutBtn.classList.toggle('hidden', !signedIn);
   renderLoginState(loginEls, state);
   if (!signedIn && state.authState === 'error' && state.authError) showError(state.authError);
-  if (signedIn && state.recordingState === 'error' && state.recordingError) showError(state.recordingError);
+  if (signedIn && state.recordingError) showError(state.recordingError);
   if (!signedIn && state.authState === 'expired') showError('ورود منقضی شد. دوباره روی «ورود با میرزا» بزنید.');
 
   const recording = state.recordingState === 'recording';
   startButton.classList.toggle('hidden', recording);
   stopButton.classList.toggle('hidden', !recording);
   sourceCard.classList.toggle('hidden', !recording);
+  micToggle.classList.toggle('hidden', recording);
+  micHint.classList.toggle('hidden', recording);
   targetTabEl.textContent = state.recordingTabTitle || '';
 
   statusDot.className = 'status-dot';
@@ -60,7 +66,7 @@ function applyState(state) {
     statusText.textContent = 'در حال رونویسی و دیکتیشن زنده…';
   } else if (state.recordingState === 'done') {
     statusDot.classList.add('active');
-    statusText.textContent = 'ضبط به پایان رسید. متن رونویسی آماده است.';
+    statusText.textContent = 'رونویسی به پایان رسید. متن آماده است.';
   } else if (signedIn) {
     statusDot.classList.add('active');
     statusText.textContent = 'آماده رونویسی از تب مرورگر';
@@ -89,12 +95,20 @@ function applyState(state) {
     });
   }
 
-  if (state.taskUid) {
-    dashboardLink.href = `https://getmirza.ir/dashboard/ai/voice?task=${encodeURIComponent(state.taskUid)}`;
-    dashboardLink.classList.remove('hidden');
-  } else {
-    dashboardLink.classList.add('hidden');
-  }
+  renderTaskLinks(state.taskUids?.length ? state.taskUids : [state.taskUid].filter(Boolean));
+}
+
+// A long or interrupted meeting is saved as several server sessions; link each.
+function renderTaskLinks(taskUids) {
+  taskLinks.replaceChildren(...taskUids.map((uid, index) => {
+    const link = document.createElement('a');
+    link.className = 'dashboard-link';
+    link.target = '_blank';
+    link.href = `https://getmirza.ir/dashboard/ai/voice?task=${encodeURIComponent(uid)}`;
+    link.textContent = taskUids.length > 1 ? `بخش ${index + 1} در داشبورد میرزا ↗` : 'مشاهده در داشبورد میرزا ↗';
+    return link;
+  }));
+  taskLinks.classList.toggle('hidden', taskUids.length === 0);
 }
 
 async function send(message) {
@@ -140,6 +154,19 @@ logoutBtn.addEventListener('click', async () => {
   }
 });
 
+async function micPermission() {
+  try {
+    return (await navigator.permissions.query({ name: 'microphone' })).state;
+  } catch {
+    return 'prompt';
+  }
+}
+
+chrome.storage.local.get({ useMic: true }).then(({ useMic }) => {
+  useMicInput.checked = useMic;
+});
+useMicInput.addEventListener('change', () => chrome.storage.local.set({ useMic: useMicInput.checked }));
+
 // Recording
 startButton.addEventListener('click', async () => {
   try {
@@ -147,9 +174,19 @@ startButton.addEventListener('click', async () => {
     transcriptArea.value = '';
     resultArea.value = '';
     resultBox.classList.add('hidden');
-    // The recorder window picks the tab and records; the popup can close.
-    await send({ type: 'START_RECORDING' });
-    window.close();
+    // Only the tab that was active when the popup opened is captured, so a
+    // music tab playing elsewhere never mixes in.
+    const { tabId, title } = targetTabInfo(await chrome.tabs.query({ active: true, currentWindow: true }));
+    const useMic = useMicInput.checked;
+    if (useMic && (await micPermission()) !== 'granted') {
+      // Only a visible extension page can ask; the hidden capture page cannot.
+      await chrome.tabs.create({ url: chrome.runtime.getURL('mic-permission.html') });
+      showError('اجازه‌ی میکروفن را در تب بازشده بدهید و دوباره «شروع رونویسی» را بزنید.');
+      return;
+    }
+    // The stream id needs this popup's user gesture; the service worker cannot ask.
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    await send({ type: 'START_RECORDING', streamId, title, useMic });
   } catch (caught) {
     showError(caught.message);
   }
@@ -169,7 +206,7 @@ stopButton.addEventListener('click', async () => {
 processBtn.addEventListener('click', async () => {
   const text = transcriptArea.value.trim();
   if (!text) {
-    showError('متن رونویسی خالی است. ابتدا صحبتی ضبط یا تایپ کنید.');
+    showError('متن رونویسی خالی است. ابتدا رونویسی کنید یا متن را تایپ کنید.');
     return;
   }
   try {

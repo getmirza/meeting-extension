@@ -10,10 +10,16 @@ export function liveTranscript({ liveText, partialText }) {
   return (liveText || '') + (partialText || '');
 }
 
-/** Toolbar badge that shows a recording continues with the popup closed. */
+/** Task ids of the server sessions in one transcription, in order, without repeats. */
+export function addTaskUid(taskUids, uid) {
+  const list = taskUids || [];
+  return !uid || list.includes(uid) ? list : [...list, uid];
+}
+
+/** Toolbar badge that shows a transcription continues with the popup closed. */
 export function recordingBadge(recordingState) {
   if (recordingState === 'recording') {
-    return { text: 'REC', color: '#d93025', title: 'میرزا · در حال ضبط و رونویسی جلسه' };
+    return { text: 'LIVE', color: '#d93025', title: 'میرزا · در حال رونویسی زنده' };
   }
   return { text: '', color: '#d93025', title: 'میرزا · دیکتیشن و صورت‌جلسه' };
 }

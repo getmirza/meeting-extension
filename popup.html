@@ -52,18 +52,25 @@
       <!-- Active Workspace Panel -->
       <section id="record-panel" class="panel hidden">
         <div id="source-card" class="card source-card hidden">
-          <span class="field-label">تب ضبط:</span>
+          <span class="field-label">تب در حال رونویسی:</span>
           <span id="target-tab" class="target-tab"></span>
         </div>
 
+        <label id="mic-toggle" class="mic-toggle">
+          <input type="checkbox" id="use-mic" checked>
+          صدای میکروفن من هم رونویسی شود
+        </label>
+        <p id="mic-hint" class="mic-hint">بدون هدفون، میکروفن صدای بلندگو را هم می‌گیرد و متن تکراری می‌شود. بدون هدفون آن را خاموش کنید.</p>
+
         <div class="actions">
           <button id="start" class="btn btn-primary">
-            🎙️ انتخاب تب و شروع ضبط
+            🎙️ شروع رونویسی از این تب
           </button>
           <button id="stop" class="btn btn-danger hidden">
-            ■ پایان ضبط و نهایی‌سازی
+            ■ پایان رونویسی و نهایی‌سازی
           </button>
         </div>
+        <p id="consent-note" class="mic-hint">صدا برای رونویسی به سرور میرزا فرستاده می‌شود و همراه متن در حساب شما ذخیره می‌ماند. پیش از شروع، شرکت‌کنندگان جلسه را مطلع کنید.</p>
 
         <!-- Transcript Card -->
         <div class="card field-group">
@@ -94,7 +101,7 @@
           <textarea id="result-text" rows="6" readonly></textarea>
         </div>
 
-        <a id="dashboard-link" class="dashboard-link hidden" target="_blank">مشاهده جزئیات در داشبورد وب ↗</a>
+        <div id="task-links" class="task-links hidden"></div>
       </section>
 
       <!-- Error Toast -->
