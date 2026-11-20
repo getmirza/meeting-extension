@@ -163,7 +163,10 @@ async function withFirefox(dir, run) {
     .setPreference('media.autoplay.blocking_policy', 0)
     .setPreference('extensions.webextensions.uuids', JSON.stringify({ 'meeting-extension@getmirza.ir': uuid }));
   if (process.env.FIREFOX_BIN) options.setBinary(process.env.FIREFOX_BIN);
+  // Browser console (extension errors included) goes to the log for diagnosis.
+  options.setPreference('devtools.console.stdout.chrome', true).setPreference('devtools.console.stdout.content', true);
   const service = new firefox.ServiceBuilder(process.env.GECKODRIVER_BIN);
+  if (process.env.E2E_BROWSER_LOG) service.setStdio(['ignore', 'inherit', 'inherit']);
   const driver = await new Builder().forBrowser('firefox').setFirefoxOptions(options).setFirefoxService(service).build();
   try {
     await driver.installAddon(dir, true);
