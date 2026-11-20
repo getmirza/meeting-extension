@@ -190,7 +190,20 @@ async function withFirefox(dir, run) {
       },
       run: (op, ...args) => driver.executeAsyncScript(ASK_FRAME, op, args),
     };
-    return await run(page);
+    const result = await run(page);
+    if (result.failed && process.env.E2E_DIAG) {
+      // Which part fails: the page's audio, or the extension's injected listener?
+      result.diag = await driver.executeAsyncScript(`const done = arguments[0];
+        const c = new AudioContext();
+        Promise.race([c.resume(), new Promise((r) => setTimeout(r, 3000))]).then(async () => {
+          const page = { state: c.state, active: navigator.userActivation?.hasBeenActive, injected: Boolean(window.__mirzaTabCapture) };
+          c.close();
+          page.direct = window.__mirzaTabCapture ? await window.__mirzaTabCapture.start('x', false) : null;
+          window.__mirzaTabCapture?.stop();
+          done(page);
+        });`);
+    }
+    return result;
   } finally {
     await driver.quit();
   }
@@ -238,7 +251,7 @@ async function main() {
     'task id stored': (result.state?.taskUids || []).includes('e2e-task'),
     'finished cleanly': result.state?.recordingState === 'done',
   };
-  console.log(JSON.stringify({ browser, seconds, sessions: heard.sessions, failed: result.failed, state: result.state }));
+  console.log(JSON.stringify({ browser, seconds, sessions: heard.sessions, failed: result.failed, state: result.state, diag: result.diag }));
   let ok = true;
   for (const [name, passed] of Object.entries(checks)) {
     console.log(`${passed ? 'PASS' : 'FAIL'} ${browser}: ${name}`);
