@@ -17,6 +17,11 @@ const root = join(here, '..');
 const browser = process.argv[2];
 const seconds = Number(process.argv[3] || 8);
 const isFirefox = browser === 'firefox';
+// E2E_MIC=1 also records the (fake) microphone; Firefox only, its page asks for it.
+const useMic = process.env.E2E_MIC === '1';
+// E2E_LEAVE=1 reloads the meeting page instead of pressing stop (Firefox only):
+// what was heard must still be sent and the transcription must end.
+const leaveInsteadOfStop = isFirefox && process.env.E2E_LEAVE === '1';
 
 // ---- fake Mirza: serves the call page and the realtime socket ----
 const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
@@ -160,6 +165,8 @@ async function withFirefox(dir, run) {
     .addArguments('-headless')
     .setPreference('media.autoplay.default', 0)
     .setPreference('media.autoplay.blocking_policy', 0)
+    .setPreference('media.navigator.streams.fake', true)
+    .setPreference('media.navigator.permission.disabled', true)
     .setPreference('extensions.webextensions.uuids', JSON.stringify({ 'meeting-extension@getmirza.ir': uuid }));
   if (process.env.FIREFOX_BIN) options.setBinary(process.env.FIREFOX_BIN);
   // Browser console (extension errors included) goes to the log for diagnosis.
@@ -189,6 +196,11 @@ async function withFirefox(dir, run) {
         await driver.wait(async () => driver.executeScript('return window.e2eReady === true'), 10000);
       },
       run: (op, ...args) => driver.executeAsyncScript(ASK_FRAME, op, args),
+      // Leaving the meeting page ends the transcription; the test frame comes back with the page.
+      leaveCall: async () => {
+        await driver.navigate().refresh();
+        await page.openExtension();
+      },
     };
     const result = await run(page);
     if (result.failed && process.env.E2E_DIAG) {
@@ -221,11 +233,12 @@ async function main() {
     result = await launch(dir, async (page) => {
       await page.openCall(`http://127.0.0.1:${port}/call`);
       await page.openExtension(port);
-      const started = await page.run('START', fakeToken(), !isFirefox);
+      const started = await page.run('START', fakeToken(), !isFirefox, useMic);
       if (started?.error) return { failed: `start: ${started.error}`, state: await page.run('STATE') };
       await sleep(seconds * 1000);
       const during = await page.run('STATE');
-      await page.run('STOP');
+      if (leaveInsteadOfStop) await page.leaveCall();
+      else await page.run('STOP');
       for (let i = 0; i < 30; i += 1) {
         const state = await page.run('STATE');
         if (state.recordingState === 'done' || state.recordingState === 'error') return { during, state };
@@ -252,7 +265,7 @@ async function main() {
     'finished cleanly': result.state?.recordingState === 'done',
     [`no warning shown (${result.state?.recordingError || 'none'})`]: !result.state?.recordingError,
   };
-  console.log(JSON.stringify({ browser, seconds, sessions: heard.sessions, failed: result.failed, state: result.state, diag: result.diag }));
+  console.log(JSON.stringify({ browser, seconds, useMic, leaveInsteadOfStop, sessions: heard.sessions, failed: result.failed, state: result.state, diag: result.diag }));
   let ok = true;
   for (const [name, passed] of Object.entries(checks)) {
     console.log(`${passed ? 'PASS' : 'FAIL'} ${browser}: ${name}`);
