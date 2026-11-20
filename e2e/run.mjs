@@ -24,7 +24,8 @@ const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
 function startServer() {
   const http = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(req.url.startsWith('/call') ? readFileSync(join(here, 'call.html')) : '<!doctype html><title>blank</title>');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    res.end(url.pathname === '/call' ? readFileSync(join(here, 'call.html')) : FRAME_PAGE(url.searchParams.get('ext') || ''));
   });
   const wss = new WebSocketServer({ server: http, path: '/realtime' });
   wss.on('connection', (socket) => {
@@ -71,6 +72,10 @@ function preparePackage(port) {
     manifest.web_accessible_resources = [{ resources: ['popup.html'], matches: ['http://127.0.0.1/*'] }];
   }
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  // The test steps (START, STOP, STATE) run inside the popup page: e2e/bridge.js.
+  cpSync(join(here, 'bridge.js'), join(dir, 'e2e-bridge.js'));
+  const popup = join(dir, 'popup.html');
+  writeFileSync(popup, readFileSync(popup, 'utf8').replace('</body>', '<script src="e2e-bridge.js"></script></body>'));
   return dir;
 }
 
@@ -80,28 +85,21 @@ function fakeToken() {
   return `${part({ alg: 'none' })}.${part({ exp: Math.floor(Date.now() / 1000) + 3600 })}.x`;
 }
 
-// These run inside the extension page, like the popup's buttons.
-async function START(token, useTabCapture) {
-  await chrome.storage.local.set({ accessToken: token, refreshToken: 'r', authState: 'logged_in' });
-  const [tab] = (await chrome.tabs.query({})).filter((t) => t.url && t.url.includes('/call'));
-  if (!tab) return { error: 'call tab not found' };
-  const message = { type: 'START_RECORDING', tabId: tab.id, title: 'test call', useMic: false };
-  if (useTabCapture) message.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-  return chrome.runtime.sendMessage(message);
-}
-function STOP() {
-  return chrome.runtime.sendMessage({ type: 'STOP_RECORDING' });
-}
-function STATE() {
-  return chrome.storage.local.get(['recordingState', 'connectionState', 'recordingError', 'liveText', 'taskUids']);
-}
-
-// WebDriver takes source text and a done callback as the last argument.
-function asyncScript(fn) {
-  return `const done = arguments[arguments.length - 1];
-    Promise.resolve().then(() => (${fn})(...Array.from(arguments).slice(0, -1)))
-      .then(done, (error) => done({ error: String(error) }));`;
-}
+// Firefox: runs in the plain page and asks the popup iframe for one step.
+const ASK_FRAME = `
+  const [op, args, done] = arguments;
+  const e2eId = Math.random().toString(36).slice(2);
+  const onReply = (event) => {
+    if (event.data?.e2eReply !== e2eId) return;
+    window.removeEventListener('message', onReply);
+    done(event.data.result);
+  };
+  window.addEventListener('message', onReply);
+  document.getElementById('ext').contentWindow.postMessage({ e2eId, op, args }, '*');
+`;
+// Firefox: the plain page that holds the popup in an iframe.
+const FRAME_PAGE = (ext) => `<!doctype html><title>blank</title>
+  <iframe id="ext" src="${ext}" onload="window.e2eReady = true"></iframe>`;
 
 // Chrome-family id of an unpacked extension: sha256 of its path, hex mapped to a-p.
 function unpackedId(dir) {
@@ -137,7 +135,8 @@ async function withChromium(dir, run) {
         await call.waitForFunction(() => document.getElementById('status').textContent === 'playing', null, { timeout: 15000 });
       },
       openExtension: () => ext.goto(`chrome-extension://${id}/popup.html`),
-      run: (fn, ...args) => ext.evaluate(`(${fn})(...${JSON.stringify(args)})`).catch((error) => ({ error: String(error) })),
+      run: (op, ...args) => ext.evaluate(([name, values]) => window.e2eOps[name](...values), [op, args])
+        .catch((error) => ({ error: String(error) })),
     };
     return await run(page);
   } finally {
@@ -167,11 +166,10 @@ async function withFirefox(dir, run) {
       },
       openExtension: async (port) => {
         await driver.switchTo().newWindow('tab');
-        await driver.get(`http://127.0.0.1:${port}/blank`);
-        await driver.executeScript(`location.href = 'moz-extension://${uuid}/popup.html'`);
-        await driver.wait(async () => (await driver.getCurrentUrl()).startsWith('moz-extension://'), 10000);
+        await driver.get(`http://127.0.0.1:${port}/blank?ext=${encodeURIComponent(`moz-extension://${uuid}/popup.html`)}`);
+        await driver.wait(async () => driver.executeScript('return window.e2eReady === true'), 10000);
       },
-      run: (fn, ...args) => driver.executeAsyncScript(asyncScript(fn), ...args),
+      run: (op, ...args) => driver.executeAsyncScript(ASK_FRAME, op, args),
     };
     return await run(page);
   } finally {
@@ -191,17 +189,17 @@ async function main() {
     result = await launch(dir, async (page) => {
       await page.openCall(`http://127.0.0.1:${port}/call`);
       await page.openExtension(port);
-      const started = await page.run(START, fakeToken(), !isFirefox);
+      const started = await page.run('START', fakeToken(), !isFirefox);
       if (started?.error) return { failed: `start: ${started.error}` };
       await sleep(seconds * 1000);
-      const during = await page.run(STATE);
-      await page.run(STOP);
+      const during = await page.run('STATE');
+      await page.run('STOP');
       for (let i = 0; i < 30; i += 1) {
-        const state = await page.run(STATE);
+        const state = await page.run('STATE');
         if (state.recordingState === 'done' || state.recordingState === 'error') return { during, state };
         await sleep(500);
       }
-      return { during, state: await page.run(STATE), failed: 'did not finish after stop' };
+      return { during, state: await page.run('STATE'), failed: 'did not finish after stop' };
     });
   } finally {
     server.close();
