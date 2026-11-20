@@ -24,8 +24,7 @@ const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
 function startServer() {
   const http = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
-    const url = new URL(req.url, 'http://127.0.0.1');
-    res.end(url.pathname === '/call' ? readFileSync(join(here, 'call.html')) : FRAME_PAGE(url.searchParams.get('ext') || ''));
+    res.end(readFileSync(join(here, 'call.html')));
   });
   const wss = new WebSocketServer({ server: http, path: '/realtime' });
   wss.on('connection', (socket) => {
@@ -93,7 +92,7 @@ function fakeToken() {
   return `${part({ alg: 'none' })}.${part({ exp: Math.floor(Date.now() / 1000) + 3600 })}.x`;
 }
 
-// Firefox: runs in the plain page and asks the popup iframe for one step.
+// Firefox: runs in the call page and asks the popup iframe for one step.
 const ASK_FRAME = `
   const [op, args, done] = arguments;
   const e2eId = Math.random().toString(36).slice(2);
@@ -106,9 +105,6 @@ const ASK_FRAME = `
   setTimeout(() => done({ error: op + ': no reply in 20 s' }), 20000);
   document.getElementById('ext').contentWindow.postMessage({ e2eId, op, args }, '*');
 `;
-// Firefox: the plain page that holds the popup in an iframe.
-const FRAME_PAGE = (ext) => `<!doctype html><title>blank</title>
-  <iframe id="ext" src="${ext}" onload="window.e2eReady = true"></iframe>`;
 
 // Chrome-family id of an unpacked extension: sha256 of its path, hex mapped to a-p.
 function unpackedId(dir) {
@@ -181,8 +177,15 @@ async function withFirefox(dir, run) {
         if (!process.env.E2E_NO_CLICK) await driver.findElement({ css: '#status' }).click();
       },
       openExtension: async (port) => {
-        await driver.switchTo().newWindow('tab');
-        await driver.get(`http://127.0.0.1:${port}/blank?ext=${encodeURIComponent(`moz-extension://${uuid}/popup.html`)}`);
+        // The popup opens over the meeting tab, which stays in front; here the
+        // popup page sits in an iframe of the call page itself.
+        void port;
+        await driver.executeScript(`
+          const frame = document.createElement('iframe');
+          frame.id = 'ext';
+          frame.onload = () => { window.e2eReady = true; };
+          frame.src = 'moz-extension://${uuid}/popup.html';
+          document.body.append(frame);`);
         await driver.wait(async () => driver.executeScript('return window.e2eReady === true'), 10000);
       },
       run: (op, ...args) => driver.executeAsyncScript(ASK_FRAME, op, args),
