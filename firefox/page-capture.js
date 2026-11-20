@@ -45,7 +45,14 @@
     if (context) return { error: 'رونویسی در حال انجام است.' };
     nonce = newNonce;
     context = new AudioContext();
-    await context.resume();
+    // Firefox lets a page run audio only after someone clicked in it; a joined
+    // meeting has been clicked. Waiting longer would hang the start button.
+    await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    if (context.state !== 'running') {
+      context.close();
+      context = null;
+      return { error: 'فایرفاکس هنوز اجازهٔ پخش صدا را به این صفحه نداده است. یک بار روی صفحهٔ جلسه کلیک کنید و دوباره «شروع رونویسی» را بزنید.' };
+    }
     mixer = context.createGain();
     processor = context.createScriptProcessor(4096, 1, 1);
     mixer.connect(processor);

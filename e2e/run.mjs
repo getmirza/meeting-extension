@@ -175,6 +175,8 @@ async function withFirefox(dir, run) {
       openCall: async (url) => {
         await driver.get(url);
         await driver.wait(async () => (await driver.executeScript("return document.getElementById('status').textContent")) === 'playing', 15000);
+        // A real user has clicked in the meeting page (joining the call).
+        if (!process.env.E2E_NO_CLICK) await driver.findElement({ css: '#status' }).click();
       },
       openExtension: async (port) => {
         await driver.switchTo().newWindow('tab');
