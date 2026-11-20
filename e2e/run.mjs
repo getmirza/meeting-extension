@@ -103,6 +103,7 @@ const ASK_FRAME = `
     done(event.data.result);
   };
   window.addEventListener('message', onReply);
+  setTimeout(() => done({ error: op + ': no reply in 20 s' }), 20000);
   document.getElementById('ext').contentWindow.postMessage({ e2eId, op, args }, '*');
 `;
 // Firefox: the plain page that holds the popup in an iframe.
@@ -201,7 +202,7 @@ async function main() {
       await page.openCall(`http://127.0.0.1:${port}/call`);
       await page.openExtension(port);
       const started = await page.run('START', fakeToken(), !isFirefox);
-      if (started?.error) return { failed: `start: ${started.error}` };
+      if (started?.error) return { failed: `start: ${started.error}`, state: await page.run('STATE') };
       await sleep(seconds * 1000);
       const during = await page.run('STATE');
       await page.run('STOP');
