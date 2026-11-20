@@ -5,10 +5,10 @@
 window.e2eOps = {
   async START(token, useTabCapture) {
     await chrome.storage.local.set({ accessToken: token, refreshToken: 'r', authState: 'logged_in' });
-    const [tab] = (await chrome.tabs.query({})).filter((t) => t.url && t.url.includes('/call'));
-    if (!tab) return { error: 'call tab not found' };
-    const message = { type: 'START_RECORDING', tabId: tab.id, title: 'test call', useMic: false };
-    if (useTabCapture) message.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    const tabId = await chrome.runtime.sendMessage({ type: 'E2E_CALL_TAB' });
+    if (typeof tabId !== 'number') return { error: 'call tab not found' };
+    const message = { type: 'START_RECORDING', tabId, title: 'test call', useMic: false };
+    if (useTabCapture) message.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
     return chrome.runtime.sendMessage(message);
   },
   STOP() {

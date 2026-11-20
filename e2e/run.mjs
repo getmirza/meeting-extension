@@ -76,6 +76,14 @@ function preparePackage(port) {
   cpSync(join(here, 'bridge.js'), join(dir, 'e2e-bridge.js'));
   const popup = join(dir, 'popup.html');
   writeFileSync(popup, readFileSync(popup, 'utf8').replace('</body>', '<script src="e2e-bridge.js"></script></body>'));
+  // Firefox gives no tabs API to an extension page framed by a web page; the
+  // background finds the call tab for the test instead.
+  const worker = join(dir, 'service-worker.js');
+  const unknown = "      default:\n        throw new Error('درخواست ناشناخته است.');";
+  const workerSource = readFileSync(worker, 'utf8');
+  if (!workerSource.includes(unknown)) throw new Error('test patch point missing in service-worker.js');
+  writeFileSync(worker, workerSource.replace(unknown,
+    `      case 'E2E_CALL_TAB':\n        return (await chrome.tabs.query({})).find((t) => t.url?.includes('/call'))?.id;\n${unknown}`));
   return dir;
 }
 
