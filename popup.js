@@ -178,6 +178,12 @@ startButton.addEventListener('click', async () => {
     // music tab playing elsewhere never mixes in.
     const { tabId, title } = targetTabInfo(await chrome.tabs.query({ active: true, currentWindow: true }));
     const useMic = useMicInput.checked;
+    if (!chrome.tabCapture) {
+      // Firefox: the recorder listens inside the meeting page, which asks for
+      // the microphone itself (the meeting site usually has it already).
+      await send({ type: 'START_RECORDING', tabId, title, useMic });
+      return;
+    }
     if (useMic && (await micPermission()) !== 'granted') {
       // Only a visible extension page can ask; the hidden capture page cannot.
       await chrome.tabs.create({ url: chrome.runtime.getURL('mic-permission.html') });

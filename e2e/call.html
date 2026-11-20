@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Test call</title></head>
+<body>
+<p id="status">connecting</p>
+<audio id="remote" autoplay></audio>
+<script>
+// A fake meeting: a 440 Hz tone travels through a real WebRTC connection and is
+// played by an <audio> element, the way Meet and other call sites play voices.
+(async () => {
+  const context = new AudioContext();
+  const tone = context.createOscillator();
+  tone.frequency.value = 440;
+  const out = context.createMediaStreamDestination();
+  tone.connect(out);
+  tone.start();
+  const a = new RTCPeerConnection();
+  const b = new RTCPeerConnection();
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+  b.ontrack = (e) => {
+    const audio = document.getElementById('remote');
+    audio.srcObject = e.streams[0];
+    audio.play().then(() => { document.getElementById('status').textContent = 'playing'; },
+      (err) => { document.getElementById('status').textContent = 'blocked ' + err; });
+  };
+  out.stream.getTracks().forEach((t) => a.addTrack(t, out.stream));
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+  await context.resume();
+})();
+</script>
+</body>
+</html>

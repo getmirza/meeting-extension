@@ -1,0 +1,230 @@
+// End-to-end check of a built package in a real browser, on the test server.
+//   node e2e/run.mjs <chrome|edge|brave|opera|firefox> [seconds]
+// It plays a test call (440 Hz tone over WebRTC), starts a transcription of
+// that tab the way the popup does, stops it, and checks that the fake Mirza
+// server received the tab's sound and that its reply reached the extension.
+// Browser paths come from env: <NAME>_BIN, e.g. EDGE_BIN=/path/to/msedge.
+import { createHash } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..');
+const browser = process.argv[2];
+const seconds = Number(process.argv[3] || 8);
+const isFirefox = browser === 'firefox';
+
+// ---- fake Mirza: serves the call page and the realtime socket ----
+const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
+
+function startServer() {
+  const http = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(readFileSync(join(here, 'call.html')));
+  });
+  const wss = new WebSocketServer({ server: http, path: '/realtime' });
+  wss.on('connection', (socket) => {
+    heard.sessions += 1;
+    let first = true;
+    socket.on('message', (data, isBinary) => {
+      if (first && !isBinary) {
+        heard.config = JSON.parse(data.toString());
+        first = false;
+        return;
+      }
+      if (!isBinary) {
+        if (JSON.parse(data.toString()).type === 'end') {
+          heard.ended += 1;
+          socket.send(JSON.stringify({ type: 'final', text: `heard ${heard.bytes} bytes peak ${heard.peak}` }));
+          socket.send(JSON.stringify({ type: 'finished', task_uid: 'e2e-task' }));
+          socket.close();
+        }
+        return;
+      }
+      const pcm = new Int16Array(data.buffer, data.byteOffset, Math.floor(data.byteLength / 2));
+      heard.bytes += data.byteLength;
+      for (const sample of pcm) heard.peak = Math.max(heard.peak, Math.abs(sample));
+    });
+  });
+  return new Promise((resolve) => http.listen(0, '127.0.0.1', () => resolve(http)));
+}
+
+// ---- the package under test, pointed at the fake server ----
+function preparePackage(port) {
+  const source = join(root, 'dist', isFirefox ? 'firefox' : 'chromium');
+  const dir = mkdtempSync(join(tmpdir(), `mirza-ext-${browser}-`));
+  cpSync(source, dir, { recursive: true });
+  const config = join(dir, 'config.js');
+  writeFileSync(config, readFileSync(config, 'utf8').replace(/realtimeUrl: '[^']*'/, `realtimeUrl: 'ws://127.0.0.1:${port}/realtime'`));
+  if (isFirefox) {
+    // The test opens the popup as a tab, so no toolbar click grants activeTab.
+    const manifestPath = join(dir, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.host_permissions = [...manifest.host_permissions, 'http://127.0.0.1/*'];
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  }
+  return dir;
+}
+
+// A token the extension accepts without asking the sign-in server.
+function fakeToken() {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${part({ alg: 'none' })}.${part({ exp: Math.floor(Date.now() / 1000) + 3600 })}.x`;
+}
+
+// These run inside the extension page, like the popup's buttons.
+async function START(token, useTabCapture) {
+  await chrome.storage.local.set({ accessToken: token, refreshToken: 'r', authState: 'logged_in' });
+  const [tab] = (await chrome.tabs.query({})).filter((t) => t.url && t.url.includes('/call'));
+  if (!tab) return { error: 'call tab not found' };
+  const message = { type: 'START_RECORDING', tabId: tab.id, title: 'test call', useMic: false };
+  if (useTabCapture) message.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+  return chrome.runtime.sendMessage(message);
+}
+function STOP() {
+  return chrome.runtime.sendMessage({ type: 'STOP_RECORDING' });
+}
+function STATE() {
+  return chrome.storage.local.get(['recordingState', 'connectionState', 'recordingError', 'liveText', 'taskUids']);
+}
+
+// WebDriver takes source text and a done callback as the last argument.
+function asyncScript(fn) {
+  return `const done = arguments[arguments.length - 1];
+    Promise.resolve().then(() => (${fn})(...Array.from(arguments).slice(0, -1)))
+      .then(done, (error) => done({ error: String(error) }));`;
+}
+
+// Chrome-family id of an unpacked extension: sha256 of its path, hex mapped to a-p.
+function unpackedId(dir) {
+  const hex = createHash('sha256').update(dir).digest('hex').slice(0, 32);
+  return [...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+}
+
+async function withChromium(dir, run) {
+  const { chromium } = await import('playwright-core');
+  const executablePath = process.env[`${browser.toUpperCase()}_BIN`];
+  const id = unpackedId(dir);
+  const profile = mkdtempSync(join(tmpdir(), `mirza-profile-${browser}-`));
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath,
+    headless: false,
+    ignoreDefaultArgs: ['--disable-extensions', '--mute-audio'],
+    args: [
+      '--headless=new',
+      `--disable-extensions-except=${dir}`,
+      `--load-extension=${dir}`,
+      `--allowlisted-extension-id=${id}`,
+      '--disable-features=DisableLoadExtensionCommandLineSwitch',
+      '--autoplay-policy=no-user-gesture-required',
+      '--no-sandbox',
+    ],
+  });
+  try {
+    const call = await context.newPage();
+    const ext = await context.newPage();
+    const page = {
+      openCall: async (url) => {
+        await call.goto(url);
+        await call.waitForFunction(() => document.getElementById('status').textContent === 'playing', null, { timeout: 15000 });
+      },
+      openExtension: () => ext.goto(`chrome-extension://${id}/popup.html`),
+      run: (fn, ...args) => ext.evaluate(`(${fn})(...${JSON.stringify(args)})`).catch((error) => ({ error: String(error) })),
+    };
+    return await run(page);
+  } finally {
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+async function withFirefox(dir, run) {
+  const { Builder } = await import('selenium-webdriver');
+  const firefox = await import('selenium-webdriver/firefox.js');
+  const uuid = '7e1d2c3b-4a5f-4e6d-8c7b-9a0b1c2d3e4f';
+  const options = new firefox.Options()
+    .addArguments('-headless')
+    .setPreference('media.autoplay.default', 0)
+    .setPreference('media.autoplay.blocking_policy', 0)
+    .setPreference('extensions.webextensions.uuids', JSON.stringify({ 'meeting-extension@getmirza.ir': uuid }));
+  if (process.env.FIREFOX_BIN) options.setBinary(process.env.FIREFOX_BIN);
+  const service = new firefox.ServiceBuilder(process.env.GECKODRIVER_BIN);
+  const driver = await new Builder().forBrowser('firefox').setFirefoxOptions(options).setFirefoxService(service).build();
+  try {
+    await driver.installAddon(dir, true);
+    const page = {
+      openCall: async (url) => {
+        await driver.get(url);
+        await driver.wait(async () => (await driver.executeScript("return document.getElementById('status').textContent")) === 'playing', 15000);
+      },
+      openExtension: async () => {
+        await driver.switchTo().newWindow('tab');
+        await driver.get(`moz-extension://${uuid}/popup.html`);
+      },
+      run: (fn, ...args) => driver.executeAsyncScript(asyncScript(fn), ...args),
+    };
+    return await run(page);
+  } finally {
+    await driver.quit();
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function main() {
+  const server = await startServer();
+  const { port } = server.address();
+  const dir = preparePackage(port);
+  const launch = isFirefox ? withFirefox : withChromium;
+  let result;
+  try {
+    result = await launch(dir, async (page) => {
+      await page.openCall(`http://127.0.0.1:${port}/call`);
+      await page.openExtension();
+      const started = await page.run(START, fakeToken(), !isFirefox);
+      if (started?.error) return { failed: `start: ${started.error}` };
+      await sleep(seconds * 1000);
+      const during = await page.run(STATE);
+      await page.run(STOP);
+      for (let i = 0; i < 30; i += 1) {
+        const state = await page.run(STATE);
+        if (state.recordingState === 'done' || state.recordingState === 'error') return { during, state };
+        await sleep(500);
+      }
+      return { during, state: await page.run(STATE), failed: 'did not finish after stop' };
+    });
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 16 kHz 16-bit mono is 32000 bytes a second; ask for at least half of it.
+  const expectedBytes = seconds * 16000;
+  const checks = {
+    started: !result.failed,
+    'live while recording': result.during?.recordingState === 'recording',
+    'server got the session settings': heard.config?.sample_rate === 16000,
+    [`server got audio (${heard.bytes} bytes)`]: heard.bytes >= expectedBytes,
+    [`audio is the tab's tone, not silence (peak ${heard.peak})`]: heard.peak > 1000,
+    'stop sent the end': heard.ended >= 1,
+    'transcript reached the extension': (result.state?.liveText || '').startsWith('heard '),
+    'task id stored': (result.state?.taskUids || []).includes('e2e-task'),
+    'finished cleanly': result.state?.recordingState === 'done',
+  };
+  console.log(JSON.stringify({ browser, seconds, sessions: heard.sessions, failed: result.failed, state: result.state }));
+  let ok = true;
+  for (const [name, passed] of Object.entries(checks)) {
+    console.log(`${passed ? 'PASS' : 'FAIL'} ${browser}: ${name}`);
+    ok &&= passed;
+  }
+  process.exit(ok ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error(`FAIL ${browser}: ${error.stack || error}`);
+  process.exit(1);
+});
