@@ -69,6 +69,8 @@ function preparePackage(port) {
     manifest.host_permissions = [...manifest.host_permissions, 'http://127.0.0.1/*'];
     // WebDriver may not open moz-extension pages itself; the call page links to it.
     manifest.web_accessible_resources = [{ resources: ['popup.html'], matches: ['http://127.0.0.1/*'] }];
+    // Firefox's default extension policy turns ws:// into wss://; the fake server is plain ws.
+    manifest.content_security_policy = { extension_pages: "script-src 'self'" };
   }
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   // The test steps (START, STOP, STATE) run inside the popup page: e2e/bridge.js.
