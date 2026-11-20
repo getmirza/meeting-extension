@@ -76,11 +76,13 @@
         micError = 'دسترسی میکروفن داده نشد؛ فقط صدای تب رونویسی می‌شود.';
       }
     }
-    scan();
-    scanTimer = setInterval(scan, SCAN_MS);
+    // Armed before the first scan, which clears it when the call is already heard.
     noAudioTimer = setTimeout(() => {
+      noAudioTimer = null;
       post({ type: 'notice', text: 'هنوز صدای تماسی در این تب پیدا نشد. اگر جلسه در جریان است و صدا می‌آید، این سایت فعلاً در فایرفاکس پشتیبانی نمی‌شود.' });
     }, NO_AUDIO_MS);
+    scan();
+    scanTimer = setInterval(scan, SCAN_MS);
     return { ok: true, micError };
   }
 

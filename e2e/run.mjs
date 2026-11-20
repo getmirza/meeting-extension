@@ -250,6 +250,7 @@ async function main() {
     'transcript reached the extension': (result.state?.liveText || '').startsWith('heard '),
     'task id stored': (result.state?.taskUids || []).includes('e2e-task'),
     'finished cleanly': result.state?.recordingState === 'done',
+    [`no warning shown (${result.state?.recordingError || 'none'})`]: !result.state?.recordingError,
   };
   console.log(JSON.stringify({ browser, seconds, sessions: heard.sessions, failed: result.failed, state: result.state, diag: result.diag }));
   let ok = true;
