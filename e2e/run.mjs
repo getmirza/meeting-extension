@@ -158,8 +158,6 @@ async function withFirefox(dir, run) {
     .addArguments('-headless')
     .setPreference('media.autoplay.default', 0)
     .setPreference('media.autoplay.blocking_policy', 0)
-    // The test server has no sound card; Firefox's own test audio backend stands in.
-    .setPreference('media.cubeb.force_null_context', true)
     .setPreference('extensions.webextensions.uuids', JSON.stringify({ 'meeting-extension@getmirza.ir': uuid }));
   if (process.env.FIREFOX_BIN) options.setBinary(process.env.FIREFOX_BIN);
   // Browser console (extension errors included) goes to the log for diagnosis.
