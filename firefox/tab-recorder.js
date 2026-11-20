@@ -86,7 +86,11 @@ export function createTabRecorder({ report, getToken }) {
   async function stop() {
     const current = recording;
     if (!current) return;
-    current.port?.postMessage({ type: 'stop' });
+    try {
+      current.port?.postMessage({ type: 'stop' });
+    } catch {
+      // The page is already gone (closed or reloaded); nothing to tell it.
+    }
     // Kept audio from a disconnect is still sent before the session ends.
     await current.session.stop();
     if (recording === current) release();
