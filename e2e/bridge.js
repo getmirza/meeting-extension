@@ -11,6 +11,14 @@ window.e2eOps = {
     if (useTabCapture) message.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
     return chrome.runtime.sendMessage(message);
   },
+  // A quick double click on start: exactly one may start, the other must not
+  // disturb it. Returns the first that started, or both answers if none did.
+  async START_TWICE(token, useTabCapture, useMic = false) {
+    const answers = await Promise.all([this.START(token, useTabCapture, useMic), this.START(token, useTabCapture, useMic)]);
+    const ok = answers.filter((answer) => answer?.ok);
+    if (ok.length !== 1) return { error: `double start: ${JSON.stringify(answers)}` };
+    return ok[0];
+  },
   STOP() {
     return chrome.runtime.sendMessage({ type: 'STOP_RECORDING' });
   },

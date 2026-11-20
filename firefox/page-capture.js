@@ -41,16 +41,21 @@
     }
   }
 
+  // stop() raises it; a start still waiting (audio, microphone prompt) then gives up.
+  let generation = 0;
+  const STOPPED = { error: 'رونویسی پیش از شروع متوقف شد.' };
+
   async function start(newNonce, useMic) {
     if (context) return { error: 'رونویسی در حال انجام است.' };
+    const mine = ++generation;
     nonce = newNonce;
     context = new AudioContext();
     // Firefox lets a page run audio only after someone clicked in it; a joined
     // meeting has been clicked. Waiting longer would hang the start button.
     await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    if (mine !== generation) return STOPPED;
     if (context.state !== 'running') {
-      context.close();
-      context = null;
+      stop();
       return { error: 'فایرفاکس هنوز اجازهٔ پخش صدا را به این صفحه نداده است. یک بار روی صفحهٔ جلسه کلیک کنید و دوباره «شروع رونویسی» را بزنید.' };
     }
     mixer = context.createGain();
@@ -70,9 +75,16 @@
     if (useMic) {
       try {
         // The meeting site usually has microphone permission already.
-        microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        if (mine !== generation) {
+          // Stopped while the user answered the prompt: never leave the mic on.
+          stream.getTracks().forEach((track) => track.stop());
+          return STOPPED;
+        }
+        microphone = stream;
         microphone.getAudioTracks().forEach(connectTrack);
       } catch {
+        if (mine !== generation) return STOPPED;
         micError = 'دسترسی میکروفن داده نشد؛ فقط صدای تب رونویسی می‌شود.';
       }
     }
@@ -87,6 +99,7 @@
   }
 
   function stop() {
+    generation += 1;
     clearInterval(scanTimer);
     clearTimeout(noAudioTimer);
     if (processor) processor.onaudioprocess = null;

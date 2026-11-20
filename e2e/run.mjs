@@ -22,6 +22,7 @@ const useMic = process.env.E2E_MIC === '1';
 // E2E_LEAVE=1 reloads the meeting page instead of pressing stop (Firefox only):
 // what was heard must still be sent and the transcription must end.
 const leaveInsteadOfStop = isFirefox && process.env.E2E_LEAVE === '1';
+// E2E_DOUBLE=1 presses start twice at once; one recording must run normally.
 
 // ---- fake Mirza: serves the call page and the realtime socket ----
 const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
@@ -233,7 +234,7 @@ async function main() {
     result = await launch(dir, async (page) => {
       await page.openCall(`http://127.0.0.1:${port}/call`);
       await page.openExtension(port);
-      const started = await page.run('START', fakeToken(), !isFirefox, useMic);
+      const started = await page.run(process.env.E2E_DOUBLE === '1' ? 'START_TWICE' : 'START', fakeToken(), !isFirefox, useMic);
       if (started?.error) return { failed: `start: ${started.error}`, state: await page.run('STATE') };
       await sleep(seconds * 1000);
       const during = await page.run('STATE');

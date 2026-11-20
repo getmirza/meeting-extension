@@ -107,14 +107,40 @@ function firefoxRecorder() {
   return tabRecorder;
 }
 
-// Built at load so the port listener exists before a page connects.
-if (!HAS_TAB_CAPTURE) firefoxRecorder();
+const INTERRUPTED = 'رونویسی قطع شد، چون فایرفاکس بخش پس‌زمینهٔ افزونه را بست. برای ادامه دوباره «شروع رونویسی» را بزنید.';
+
+if (!HAS_TAB_CAPTURE) {
+  // Built at load so the port listener exists before a page connects.
+  firefoxRecorder();
+  // Firefox's recorder lives in this background page. A fresh load with a
+  // stored "recording" means it was unloaded mid-meeting: say so, never stay stuck.
+  getSettings().then(({ recordingState }) => {
+    if (recordingState === 'recording' && !firefoxRecorder().isRunning()) {
+      return saveSettings({ recordingState: 'error', connectionState: '', partialText: '', recordingError: INTERRUPTED });
+    }
+    return null;
+  }).catch(() => {});
+}
 
 async function recorderRunning() {
   return HAS_TAB_CAPTURE ? hasOffscreen() : firefoxRecorder().isRunning();
 }
 
-async function startRecording({ streamId, tabId, title, useMic }) {
+// A second start while the first still awaits (sign-in check, page setup) must
+// not overwrite the running one's state.
+let starting = false;
+
+async function startRecording(message) {
+  if (starting) throw new Error('رونویسی در حال شروع است.');
+  starting = true;
+  try {
+    return await startRecordingOnce(message);
+  } finally {
+    starting = false;
+  }
+}
+
+async function startRecordingOnce({ streamId, tabId, title, useMic }) {
   const { recordingState } = await getSettings();
   // A "recording" state without a live recorder is left over from a crash.
   const running = recordingState === 'recording' && (await recorderRunning());
@@ -170,8 +196,15 @@ chrome.runtime.onStartup.addListener(() => {
 
 async function stopRecording() {
   // Returns at once; the recorder finishes sending in the background.
-  if (HAS_TAB_CAPTURE) await chrome.runtime.sendMessage({ type: 'RECORDER_STOP' }).catch(() => {});
-  else firefoxRecorder().stop().catch(() => {});
+  if (HAS_TAB_CAPTURE) {
+    await chrome.runtime.sendMessage({ type: 'RECORDER_STOP' }).catch(() => {});
+  } else if (firefoxRecorder().isRunning()) {
+    firefoxRecorder().stop().catch(() => {});
+  } else {
+    // No recorder behind a stored "recording": end it so the popup is not stuck.
+    const { recordingState } = await getSettings();
+    if (recordingState === 'recording') await saveSettings({ recordingState: 'done', connectionState: '', partialText: '' });
+  }
   return { ok: true };
 }
 

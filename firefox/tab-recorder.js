@@ -45,7 +45,7 @@ export function createTabRecorder({ report, getToken }) {
     current.port = port;
     port.onMessage.addListener((message) => {
       if (message?.type === 'audio') {
-        current.session.pushAudio(downsampleToPcm16(message.samples, message.sampleRate, SAMPLE_RATE));
+        if (isAudioChunk(message)) current.session.pushAudio(downsampleToPcm16(message.samples, message.sampleRate, SAMPLE_RATE));
       } else if (message?.type === 'notice') {
         report({ recordingError: message.text });
       }
@@ -66,7 +66,8 @@ export function createTabRecorder({ report, getToken }) {
         if (recording?.session === session) release();
       },
     });
-    recording = { tabId, port: null, session };
+    const current = { tabId, port: null, session, started: false };
+    recording = current;
     try {
       const target = { tabId };
       await chrome.scripting.executeScript({ target, func: relay, args: [nonce] });
@@ -74,18 +75,29 @@ export function createTabRecorder({ report, getToken }) {
       const [{ result } = {}] = await chrome.scripting.executeScript({
         target, world: 'MAIN', func: startInPage, args: [nonce, Boolean(useMic)],
       });
+      // Stopped while starting: stop() already ended it and stored the state.
+      if (recording !== current) return;
       if (!result || result.error) throw new Error(result?.error || 'شروع رونویسی در این تب ممکن نشد.');
       await report({ recordingError: result.micError || '' });
     } catch (error) {
+      if (recording !== current) return;
       release();
       throw new Error(friendlyError(error));
     }
+    if (recording !== current) return;
+    current.started = true;
     session.start();
   }
 
   async function stop() {
     const current = recording;
     if (!current) return;
+    if (!current.started) {
+      // Nothing was sent yet; dropping the port also tells the page to stop.
+      release();
+      await report({ recordingState: 'done', connectionState: '', partialText: '' });
+      return;
+    }
     try {
       current.port?.postMessage({ type: 'stop' });
     } catch {
@@ -107,6 +119,12 @@ export function createTabRecorder({ report, getToken }) {
   }
 
   return { start, stop, isRunning: () => Boolean(recording) };
+}
+
+// The page can post anything; only plausible raw-sample chunks are sent on.
+function isAudioChunk(message) {
+  return message.samples instanceof Float32Array && message.samples.length <= 16384
+    && Number.isFinite(message.sampleRate) && message.sampleRate >= 8000 && message.sampleRate <= 192000;
 }
 
 function friendlyError(error) {
