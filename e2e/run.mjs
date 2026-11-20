@@ -24,7 +24,7 @@ const heard = { sessions: 0, bytes: 0, peak: 0, config: null, ended: 0 };
 function startServer() {
   const http = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(readFileSync(join(here, 'call.html')));
+    res.end(req.url.startsWith('/call') ? readFileSync(join(here, 'call.html')) : '<!doctype html><title>blank</title>');
   });
   const wss = new WebSocketServer({ server: http, path: '/realtime' });
   wss.on('connection', (socket) => {
@@ -60,13 +60,17 @@ function preparePackage(port) {
   cpSync(source, dir, { recursive: true });
   const config = join(dir, 'config.js');
   writeFileSync(config, readFileSync(config, 'utf8').replace(/realtimeUrl: '[^']*'/, `realtimeUrl: 'ws://127.0.0.1:${port}/realtime'`));
+  // Test-only manifest additions. The popup is opened as a tab here, so no
+  // toolbar click grants activeTab; "tabs" lets the test find the call tab by url.
+  const manifestPath = join(dir, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.permissions = [...manifest.permissions, 'tabs'];
   if (isFirefox) {
-    // The test opens the popup as a tab, so no toolbar click grants activeTab.
-    const manifestPath = join(dir, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     manifest.host_permissions = [...manifest.host_permissions, 'http://127.0.0.1/*'];
-    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    // WebDriver may not open moz-extension pages itself; the call page links to it.
+    manifest.web_accessible_resources = [{ resources: ['popup.html'], matches: ['http://127.0.0.1/*'] }];
   }
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
   return dir;
 }
 
@@ -161,9 +165,11 @@ async function withFirefox(dir, run) {
         await driver.get(url);
         await driver.wait(async () => (await driver.executeScript("return document.getElementById('status').textContent")) === 'playing', 15000);
       },
-      openExtension: async () => {
+      openExtension: async (port) => {
         await driver.switchTo().newWindow('tab');
-        await driver.get(`moz-extension://${uuid}/popup.html`);
+        await driver.get(`http://127.0.0.1:${port}/blank`);
+        await driver.executeScript(`location.href = 'moz-extension://${uuid}/popup.html'`);
+        await driver.wait(async () => (await driver.getCurrentUrl()).startsWith('moz-extension://'), 10000);
       },
       run: (fn, ...args) => driver.executeAsyncScript(asyncScript(fn), ...args),
     };
@@ -184,7 +190,7 @@ async function main() {
   try {
     result = await launch(dir, async (page) => {
       await page.openCall(`http://127.0.0.1:${port}/call`);
-      await page.openExtension();
+      await page.openExtension(port);
       const started = await page.run(START, fakeToken(), !isFirefox);
       if (started?.error) return { failed: `start: ${started.error}` };
       await sleep(seconds * 1000);
