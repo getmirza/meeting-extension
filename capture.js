@@ -3,9 +3,12 @@
 const BLOCKED_PREFIXES = [
   'https://chromewebstore.google.com/',
   'https://chrome.google.com/webstore',
+  'https://microsoftedge.microsoft.com/addons',
+  'https://addons.opera.com/',
+  'https://addons.mozilla.org/',
 ];
 
-/** Chrome refuses to capture its own pages, extension pages and the web store. */
+/** Browsers refuse to capture their own pages, extension pages and their extension stores. */
 export function canCaptureUrl(url) {
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) return false;
   return !BLOCKED_PREFIXES.some((prefix) => url.startsWith(prefix));

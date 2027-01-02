@@ -2,8 +2,12 @@ import { CONFIG } from './config.js';
 import { startDeviceLogin, finishDeviceLogin, getValidAccessToken } from './auth-flow.js';
 import { addTaskUid, appendFinal, recordingBadge } from './recorder-state.js';
 import { startBlockReason } from './capture.js';
+import { createTabRecorder } from './firefox/tab-recorder.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
+// Chrome, Edge, Brave and Opera capture the tab in an offscreen document;
+// Firefox has neither, so it listens inside the page (firefox/tab-recorder.js).
+const HAS_TAB_CAPTURE = Boolean(chrome.offscreen);
 
 async function getSettings() {
   return chrome.storage.local.get({
@@ -75,6 +79,7 @@ function validAccessToken() {
 // keeps the tab audio flowing for the whole meeting. The popup passes the
 // stream id because only it holds the user gesture tabCapture requires.
 async function hasOffscreen() {
+  if (!HAS_TAB_CAPTURE) return false;
   const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
   return contexts.length > 0;
 }
@@ -92,17 +97,63 @@ async function closeOffscreen() {
   if (await hasOffscreen()) await chrome.offscreen.closeDocument().catch(() => {});
 }
 
-async function startRecording({ streamId, title, useMic }) {
+let tabRecorder = null;
+
+function firefoxRecorder() {
+  tabRecorder ??= createTabRecorder({
+    report: (state) => saveRecorderEvent(state),
+    getToken: () => validAccessToken(),
+  });
+  return tabRecorder;
+}
+
+const INTERRUPTED = 'رونویسی قطع شد، چون فایرفاکس بخش پس‌زمینهٔ افزونه را بست. برای ادامه دوباره «شروع رونویسی» را بزنید.';
+
+if (!HAS_TAB_CAPTURE) {
+  // Built at load so the port listener exists before a page connects.
+  firefoxRecorder();
+  // Firefox's recorder lives in this background page. A fresh load with a
+  // stored "recording" means it was unloaded mid-meeting: say so, never stay stuck.
+  getSettings().then(({ recordingState }) => {
+    if (recordingState === 'recording' && !firefoxRecorder().isRunning()) {
+      return saveSettings({ recordingState: 'error', connectionState: '', partialText: '', recordingError: INTERRUPTED });
+    }
+    return null;
+  }).catch(() => {});
+}
+
+async function recorderRunning() {
+  return HAS_TAB_CAPTURE ? hasOffscreen() : firefoxRecorder().isRunning();
+}
+
+// A second start while the first still awaits (sign-in check, page setup) must
+// not overwrite the running one's state.
+let starting = false;
+
+async function startRecording(message) {
+  if (starting) throw new Error('رونویسی در حال شروع است.');
+  starting = true;
+  try {
+    return await startRecordingOnce(message);
+  } finally {
+    starting = false;
+  }
+}
+
+async function startRecordingOnce({ streamId, tabId, title, useMic }) {
   const { recordingState } = await getSettings();
-  // A "recording" state without a live offscreen document is left over from a crash.
-  const running = recordingState === 'recording' && (await hasOffscreen());
+  // A "recording" state without a live recorder is left over from a crash.
+  const running = recordingState === 'recording' && (await recorderRunning());
   const blocked = startBlockReason(running ? 'recording' : 'idle');
   if (blocked) throw new Error(blocked);
-  if (!streamId) throw new Error('شناسه‌ی صدای تب دریافت نشد.');
+  if (HAS_TAB_CAPTURE && !streamId) throw new Error('شناسه‌ی صدای تب دریافت نشد.');
+  if (!HAS_TAB_CAPTURE && typeof tabId !== 'number') throw new Error('تب جلسه پیدا نشد.');
 
   await validAccessToken();
-  await closeOffscreen();
-  await ensureOffscreen();
+  if (HAS_TAB_CAPTURE) {
+    await closeOffscreen();
+    await ensureOffscreen();
+  }
   await saveSettings({
     recordingState: 'recording',
     connectionState: 'connecting',
@@ -114,7 +165,9 @@ async function startRecording({ streamId, title, useMic }) {
     taskUids: [],
     processedResult: '',
   });
-  const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_START', streamId, useMic: Boolean(useMic) });
+  const response = HAS_TAB_CAPTURE
+    ? await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_START', streamId, useMic: Boolean(useMic) })
+    : await firefoxRecorder().start({ tabId, useMic: Boolean(useMic) }).then(() => ({ ok: true }), (error) => ({ error: error.message }));
   if (response?.error) {
     await saveSettings({ recordingState: 'error', connectionState: '', recordingError: response.error });
     await closeOffscreen();
@@ -142,7 +195,16 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 async function stopRecording() {
-  await chrome.runtime.sendMessage({ type: 'RECORDER_STOP' }).catch(() => {});
+  // Returns at once; the recorder finishes sending in the background.
+  if (HAS_TAB_CAPTURE) {
+    await chrome.runtime.sendMessage({ type: 'RECORDER_STOP' }).catch(() => {});
+  } else if (firefoxRecorder().isRunning()) {
+    firefoxRecorder().stop().catch(() => {});
+  } else {
+    // No recorder behind a stored "recording": end it so the popup is not stuck.
+    const { recordingState } = await getSettings();
+    if (recordingState === 'recording') await saveSettings({ recordingState: 'done', connectionState: '', partialText: '' });
+  }
   return { ok: true };
 }
 

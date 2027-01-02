@@ -1,0 +1,17 @@
+{
+  "//": "Firefox differences only; scripts/build.mjs merges this over manifest.json.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "background": {
+    "scripts": ["service-worker.js"],
+    "type": "module"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "meeting-extension@getmirza.ir",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["personalCommunications"]
+      }
+    }
+  }
+}

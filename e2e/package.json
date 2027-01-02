@@ -1,0 +1,11 @@
+{
+  "name": "mirza-meeting-extension-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end check of the packaged extension in real browsers (runs on the test server, not in the stores).",
+  "dependencies": {
+    "playwright-core": "1.57.0",
+    "selenium-webdriver": "4.38.0",
+    "ws": "8.18.3"
+  }
+}

@@ -1,12 +1,10 @@
-// Offscreen document: holds the audio of the one tab chosen in the popup and
-// streams it to Mirza for live transcription. It has no UI and no file is
-// recorded. It stays alive while the popup is closed and the user switches tabs.
+// Offscreen document (Chrome, Edge, Brave, Opera): holds the audio of the one
+// tab chosen in the popup and streams it to Mirza for live transcription. It
+// has no UI and no file is recorded. It stays alive while the popup is closed
+// and the user switches tabs.
 import { downsampleToPcm16 } from './audio.js';
-import { RealtimeSession } from './realtime-session.js';
 import { captureConstraints } from './capture.js';
-
-const REALTIME_URL = 'wss://getmirza.ir/api/ai/v1/transcribes/realtime';
-const SAMPLE_RATE = 16000;
+import { SAMPLE_RATE, createTranscriber } from './transcriber.js';
 
 let session = null;
 let audioContext = null;
@@ -31,39 +29,6 @@ function releaseAudio() {
   processor = null;
   audioContext = null;
   streams = [];
-}
-
-function onSessionEvent(event) {
-  switch (event.type) {
-    case 'state': {
-      // The badge shows LIVE through reconnects; only the end clears it.
-      const recordingState = event.state === 'done' ? 'done' : event.state === 'error' ? 'error' : 'recording';
-      report({ recordingState, connectionState: event.state, ...(event.detail ? { recordingError: event.detail } : {}) });
-      if (event.state === 'done' || event.state === 'error') {
-        releaseAudio();
-        session = null;
-      }
-      break;
-    }
-    case 'final':
-      report({ liveTextAppend: event.text, partialText: '' });
-      break;
-    case 'partial':
-      report({ partialText: event.text });
-      break;
-    case 'finished':
-      if (event.taskUid) report({ taskUid: event.taskUid });
-      break;
-    case 'dropped':
-      report({ recordingError: 'اتصال طولانی قطع بود؛ بخشی از ابتدای صدای ذخیره‌شده کنار گذاشته شد.' });
-      break;
-    case 'error':
-      // The session reconnects after server errors; show why it happened.
-      if (event.detail) report({ recordingError: event.detail });
-      break;
-    default:
-      break;
-  }
 }
 
 async function start({ streamId, useMic }) {
@@ -101,21 +66,15 @@ async function start({ streamId, useMic }) {
   processor.connect(silent);
   silent.connect(audioContext.destination);
 
-  session = new RealtimeSession({
-    config: {
-      audio_format: 'pcm_s16le',
-      sample_rate: SAMPLE_RATE,
-      num_channels: 1,
-      language_hints: ['fa', 'en'],
-      enable_endpoint_detection: true,
-      enable_language_identification: true,
-      enable_speaker_diarization: true,
-    },
-    openSocket: (token) => new WebSocket(`${REALTIME_URL}?access_token=${encodeURIComponent(token)}`),
+  const current = createTranscriber({
     getToken,
-    onEvent: onSessionEvent,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    report,
+    onEnd: () => {
+      releaseAudio();
+      if (session === current) session = null;
+    },
   });
+  session = current;
   processor.onaudioprocess = (event) => {
     session?.pushAudio(downsampleToPcm16(event.inputBuffer.getChannelData(0), audioContext.sampleRate, SAMPLE_RATE));
   };

@@ -1,0 +1,14 @@
+# Firefox test box: the test server has no sound card or PulseAudio, and
+# Firefox will not start page audio without one. A null sink stands in.
+# The browser comes from Debian (Firefox ESR 140, the oldest version we
+# support); a newer Firefox can be mounted and chosen with FIREFOX_BIN.
+FROM node:22-bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends firefox-esr pulseaudio zip ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://github.com/mozilla/geckodriver/releases/download/v0.36.0/geckodriver-v0.36.0-linux64.tar.gz \
+  | tar xz -C /usr/local/bin
+ENV GECKODRIVER_BIN=/usr/local/bin/geckodriver FIREFOX_BIN=/usr/bin/firefox-esr
+WORKDIR /ext
+ENTRYPOINT ["sh", "-c", "pulseaudio --daemonize --exit-idle-time=-1 --load=module-null-sink && exec node e2e/run.mjs \"$@\"", "run"]
+CMD ["firefox", "8"]
